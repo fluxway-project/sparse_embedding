@@ -6,6 +6,7 @@ namespace se {
 
 enum class DiagnosticKind : uint8_t {
   kOptimizerLocatorRevalidation,
+  kFirstSpill,
 };
 
 struct DiagnosticEvent {
@@ -13,6 +14,6 @@ struct DiagnosticEvent {
   uint64_t key = 0;
 };
 
-using DiagnosticSink = void (*)(const DiagnosticEvent &) noexcept;
+using DiagnosticSink = bool (*)(const DiagnosticEvent &) noexcept;
 
 } // namespace se

@@ -165,7 +165,9 @@ A condition-variable-driven background thread tracks configurable watermarks (`h
 
 Selection is exact for at most 1,024 evictable pages. Larger sets evaluate at most 256 unique sampled pages per pass and continue making passes until the low watermark is reached. Candidate snapshots and proxy generations prevent stale candidates from being applied, and scoring runs without holding the storage mutex.
 
-The first disk-backed page emits `SparseEmbeddingSpillWarning` to stderr. `storage_stats()` also raises a standard Python warning once and returns current memory and spill usage:
+Use `storage_snapshot()` for periodic sampling. It reads the existing counters without taking storage locks or consuming warnings. The six fields are `memory_bytes`, `evictable_memory_bytes`, `spill_bytes`, `memory_limit_bytes`, `spill_count`, and `swap_out_count`. They are sampled independently. File-backed bytes measure mapping occupancy, not disk traffic.
+
+On first spill the store's existing telemetry thread makes one nonblocking best-effort notification when stderr is a FIFO or socket. A full queue or sink can drop it; regular files and devices receive no automatic output. Explicit `storage_stats()` diagnostics issue a separate one-time Python RuntimeWarning after spill:
 
 ```python
 import sparse_embedding

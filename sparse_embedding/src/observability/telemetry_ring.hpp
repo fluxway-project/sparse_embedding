@@ -69,14 +69,14 @@ public:
   }
 
   bool try_publish(const Event &event) noexcept {
-    if (event.kind == EventKind::kPageTelemetry) {
+    if (event.kind == EventKind::kPageTelemetry) [[likely]] {
       if (event.target == nullptr || event.consume == nullptr ||
           event.page_count > kMaxSamples || event.key_count > kMaxSamples ||
-          event.weight == 0)
+          event.weight == 0) [[unlikely]]
         std::terminate();
-    } else if (event.kind != EventKind::kDiagnostic) {
+    } else if (event.kind != EventKind::kDiagnostic) [[unlikely]] {
       std::terminate();
-    } else if (diagnostic_sink_ == nullptr) {
+    } else if (diagnostic_sink_ == nullptr) [[unlikely]] {
       std::terminate();
     }
 
@@ -86,10 +86,10 @@ public:
       const size_t sequence = slot.sequence.load(std::memory_order_acquire);
       const intptr_t difference =
           static_cast<intptr_t>(sequence) - static_cast<intptr_t>(position);
-      if (difference == 0) {
+      if (difference == 0) [[likely]] {
         if (enqueue_position_.compare_exchange_weak(
                 position, position + 1, std::memory_order_relaxed,
-                std::memory_order_relaxed)) {
+                std::memory_order_relaxed)) [[likely]] {
           slot.event = event;
           slot.sequence.store(position + 1, std::memory_order_release);
           wake_sequence_.fetch_add(1, std::memory_order_release);
@@ -98,8 +98,8 @@ public:
         }
         continue;
       }
-      if (difference < 0) {
-        if (event.kind == EventKind::kDiagnostic) {
+      if (difference < 0) [[unlikely]] {
+        if (event.kind == EventKind::kDiagnostic) [[unlikely]] {
           dropped_diagnostic_events_.fetch_add(1, std::memory_order_relaxed);
         } else {
           dropped_batches_.fetch_add(1, std::memory_order_relaxed);
@@ -147,10 +147,10 @@ private:
       const size_t sequence = slot.sequence.load(std::memory_order_acquire);
       const intptr_t difference =
           static_cast<intptr_t>(sequence) - static_cast<intptr_t>(position + 1);
-      if (difference == 0) {
+      if (difference == 0) [[likely]] {
         if (dequeue_position_.compare_exchange_weak(
                 position, position + 1, std::memory_order_relaxed,
-                std::memory_order_relaxed)) {
+                std::memory_order_relaxed)) [[likely]] {
           event = slot.event;
           slot.sequence.store(position + capacity_, std::memory_order_release);
           return true;
@@ -170,11 +170,12 @@ private:
     while (running_.load(std::memory_order_acquire) ||
            dequeue_position_.load(std::memory_order_relaxed) !=
                enqueue_position_.load(std::memory_order_acquire)) {
-      if (try_consume(event)) {
-        if (event.kind == EventKind::kDiagnostic) {
-          if (diagnostic_sink_ == nullptr)
+      if (try_consume(event)) [[likely]] {
+        if (event.kind == EventKind::kDiagnostic) [[unlikely]] {
+          if (diagnostic_sink_ == nullptr) [[unlikely]]
             std::terminate();
-          diagnostic_sink_(event.diagnostic);
+          if (!diagnostic_sink_(event.diagnostic)) [[unlikely]]
+            dropped_diagnostic_events_.fetch_add(1, std::memory_order_relaxed);
         } else {
           event.consume(event.target, event);
         }

@@ -16,27 +16,11 @@ inline std::vector<size_t> EmbeddingStoreWrapper::table_dims() const {
 }
 
 inline std::string EmbeddingStoreWrapper::value_dtype() const {
-  switch (value_dtype_code_) {
-  case ValueDType::kFloat32:
-    return "float32";
-  case ValueDType::kFloat16:
-    return "float16";
-  case ValueDType::kBFloat16:
-    return "bfloat16";
-  }
-  throw std::invalid_argument("unsupported value dtype");
+  return std::string(value_dtype_name(value_dtype_code_));
 }
 
 inline std::string EmbeddingStoreWrapper::optimizer_dtype() const {
-  switch (optimizer_dtype_code_) {
-  case ValueDType::kFloat32:
-    return "float32";
-  case ValueDType::kFloat16:
-    return "float16";
-  case ValueDType::kBFloat16:
-    return "bfloat16";
-  }
-  throw std::invalid_argument("unsupported optimizer dtype");
+  return std::string(value_dtype_name(optimizer_dtype_code_));
 }
 
 inline std::string EmbeddingStoreWrapper::key_dtype() const {
@@ -55,23 +39,33 @@ inline size_t EmbeddingStoreWrapper::internal_shard_count() {
   return visit_store([](auto &store) { return store->internal_shard_count(); });
 }
 
-inline nb::dict EmbeddingStoreWrapper::storage_stats() {
-  if (storage_->consume_spill_warning() &&
-      PyErr_WarnEx(PyExc_RuntimeWarning,
-                   "SparseEmbeddingSpillWarning: embedding pages are using "
-                   "file-backed storage",
-                   1) < 0)
-    throw nb::python_error();
-  const auto stats = storage_->stats();
+inline nb::dict storage_snapshot_dict(const StorageSnapshot &stats) {
   nb::dict result;
   result["memory_bytes"] = stats.memory_bytes;
   result["evictable_memory_bytes"] = stats.evictable_memory_bytes;
   result["spill_bytes"] = stats.spill_bytes;
   result["memory_limit_bytes"] = stats.memory_limit_bytes;
-  result["spill_limit_bytes"] = stats.spill_limit_bytes;
   result["spill_count"] = stats.spill_count;
-  result["spill_directory"] = storage_->spill_directory();
   result["swap_out_count"] = stats.swap_out_count;
+  return result;
+}
+
+inline nb::dict EmbeddingStoreWrapper::storage_snapshot() {
+  return storage_snapshot_dict(storage_->storage_snapshot());
+}
+
+inline nb::dict EmbeddingStoreWrapper::storage_stats() {
+  if (storage_->consume_spill_warning()) [[unlikely]] {
+    if (PyErr_WarnEx(PyExc_RuntimeWarning,
+                     "SparseEmbeddingSpillWarning: embedding pages are using "
+                     "file-backed storage",
+                     1) < 0) [[unlikely]]
+      throw nb::python_error();
+  }
+  const auto stats = storage_->stats();
+  nb::dict result = storage_snapshot_dict(stats);
+  result["spill_limit_bytes"] = stats.spill_limit_bytes;
+  result["spill_directory"] = storage_->spill_directory();
   result["eviction_selection_count"] = stats.eviction_selection_count;
   result["eviction_evaluated_pages"] = stats.eviction_evaluated_pages;
   result["eviction_selection_ns"] = stats.eviction_selection_ns;

@@ -360,6 +360,7 @@ public:
   std::string score_policy() const;
   size_t internal_shard_count();
   nb::dict storage_stats();
+  nb::dict storage_snapshot();
   void reserve(size_t keys_count, int64_t dim);
   void reserve_per_shard(const std::vector<size_t> &counts, int64_t dim);
   nb::tuple lookup(nb::object keys, int64_t dim);

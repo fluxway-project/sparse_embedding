@@ -2,6 +2,7 @@
 
 #include <proxy/proxy.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -39,15 +41,18 @@ struct StorageOptions {
   RetirementPressureConfig retirement_pressure;
 };
 
-struct StorageStats {
+struct StorageSnapshot {
   size_t memory_bytes;
   size_t evictable_memory_bytes;
   size_t spill_bytes;
   size_t memory_limit_bytes;
-  size_t spill_limit_bytes;
   uint64_t spill_count;
-  bool spill_warning_pending;
   uint64_t swap_out_count;
+};
+
+struct StorageStats : StorageSnapshot {
+  size_t spill_limit_bytes;
+  bool spill_warning_pending;
   uint64_t eviction_selection_count;
   uint64_t eviction_evaluated_pages;
   uint64_t eviction_selection_ns;
@@ -62,6 +67,19 @@ struct StorageStats {
 
 class StoragePage;
 class TieredPageStorage;
+
+class FirstSpill {
+public:
+  std::stop_token token() const noexcept { return signal_.get_token(); }
+  bool try_claim_diagnostic() const noexcept {
+    return !diagnostic_claimed_.test_and_set(std::memory_order_relaxed);
+  }
+
+private:
+  friend class TieredPageStorage;
+  std::stop_source signal_;
+  mutable std::atomic_flag diagnostic_claimed_{};
+};
 using PageEvaluator = std::function<uint64_t()>;
 
 PRO_DEF_MEM_DISPATCH(MemEvaluatePage, evaluate_page);
@@ -91,6 +109,8 @@ struct PageEvictionRegistration {
 
 PRO_DEF_MEM_DISPATCH(MemAllocatePage, allocate);
 PRO_DEF_MEM_DISPATCH(MemStorageStats, stats);
+PRO_DEF_MEM_DISPATCH(MemStorageSnapshot, storage_snapshot);
+PRO_DEF_MEM_DISPATCH(MemFirstSpill, first_spill);
 PRO_DEF_MEM_DISPATCH(MemSpillDirectory, spill_directory);
 PRO_DEF_MEM_DISPATCH(MemConsumeSpillWarning, consume_spill_warning);
 PRO_DEF_MEM_DISPATCH(MemDrainPageEvictionBacklog, drain_page_eviction_backlog);
@@ -112,9 +132,11 @@ struct PageStorageFacade
                                    PageEvictionMode)> //
       ::add_convention<MemAllocatePage,
                        StoragePage(size_t, size_t, PageEvaluator,
-                                   PageEvictionMode, PagePlacementMode)> //
-      ::add_convention<MemStorageStats, StorageStats() const noexcept>   //
-      ::add_convention<MemSpillDirectory, std::string() const>           //
+                                   PageEvictionMode, PagePlacementMode)>     //
+      ::add_convention<MemStorageStats, StorageStats() const noexcept>       //
+      ::add_convention<MemStorageSnapshot, StorageSnapshot() const noexcept> //
+      ::add_convention<MemFirstSpill, const FirstSpill &() const noexcept>   //
+      ::add_convention<MemSpillDirectory, std::string() const>               //
       ::add_convention<MemConsumeSpillWarning,
                        bool() noexcept> //
       ::add_convention<MemDrainPageEvictionBacklog,

@@ -255,11 +255,12 @@ store = se.EmbeddingStore(config, score_policy="lfu")
 
 ## 10. 遥测指标与运维排障
 
-调用 `store.storage_stats()` 获取当前存储运行时的累计计数器与内存指标：
+周期采样使用 `store.storage_snapshot()`，通过无锁原子读独立返回 `memory_bytes`、`evictable_memory_bytes`、`spill_bytes`、`memory_limit_bytes`、`spill_count` 和 `swap_out_count`，不取存储锁也不消费告警；文件映射量不等于物理磁盘 I/O。首次发生 spill 时，store 的 `TelemetryRing` 消费线程仅在 `stderr` 为 FIFO 或 socket 时执行一次非阻塞 best-effort 的 `SparseEmbeddingSpillWarning` 通知（在管道或 socket 读端关闭时不会触发 `SIGPIPE` 终止进程），对普通文件和设备则直接跳过且不计入丢弃计数。显式调用 `store.storage_stats()` 获取下表详细诊断并在首次 spill 后触发一次独立的 Python `RuntimeWarning`：
 
 | 指标名称 | 类型 | 含义说明与运维指导 |
 |---|---|---|
 | `memory_bytes` | 字节 | 当前计入存储的驻留物理内存用量 |
+| `evictable_memory_bytes` | 字节 | 标记为可淘汰的驻留物理内存用量（后台置换到磁盘的候选内存） |
 | `spill_bytes` | 字节 | 当前存活的文件后备磁盘用量 |
 | `memory_limit_bytes` | 字节 | 生效的驻留物理内存上限 |
 | `spill_limit_bytes` | 字节 | 生效的磁盘 Spill 容量上限 |

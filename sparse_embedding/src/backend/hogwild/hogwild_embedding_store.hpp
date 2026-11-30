@@ -4303,6 +4303,9 @@ public:
     snapshot_.store(make_store_snapshot(), std::memory_order_release);
 
     telemetry_ring_.start();
+    const FirstSpill &first_spill = storage_->first_spill();
+    spill_subscription_.emplace(
+        first_spill.token(), PublishFirstSpill{first_spill, telemetry_ring_});
 
     if (background_page_eviction_enabled_) {
       auto proxy = pro::make_proxy_shared<PageEvictionProxyFacade,
@@ -4347,6 +4350,7 @@ public:
 
   ~HogwildEmbeddingStoreCore() {
     invocation_gate_.close_and_wait();
+    spill_subscription_.reset();
     telemetry_ring_.stop();
     if (page_eviction_registration_.value != 0)
       storage_->clear_page_eviction_proxy(page_eviction_registration_);
@@ -5773,6 +5777,15 @@ private:
   bool bind_worker_affinity_ = false;
   bool numa_memory_locality_ = false;
   TelemetryRing telemetry_ring_;
+  struct PublishFirstSpill {
+    const FirstSpill &spill;
+    TelemetryRing &ring;
+    void operator()() const noexcept {
+      if (spill.try_claim_diagnostic())
+        ring.try_publish_diagnostic({DiagnosticKind::kFirstSpill});
+    }
+  };
+  std::optional<std::stop_callback<PublishFirstSpill>> spill_subscription_;
   execution::ReusableWorkspacePool<NumaForwardWorkspace>
       numa_forward_workspaces_;
   size_t max_dim_ = 0;

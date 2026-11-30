@@ -156,7 +156,9 @@ bazel test -c opt //sparse_embedding/src/backend/hogwild:small_memory_all_paths_
 
 可淘汰页不超过 1,024 页时进行精确选择；更大集合每轮最多评估 256 个不重复采样页，并持续执行到低水位。候选快照和 proxy generation 会阻止过期的候选页生效，打分阶段不持有 storage mutex。
 
-第一次使用磁盘页面时会向 stderr 输出 `SparseEmbeddingSpillWarning`。调用 `storage_stats()` 还会发出一次标准 Python 警告，并返回当前内存与 spill 使用量：
+周期采样使用 `storage_snapshot()`：它直接读取已有计数，不取存储锁，也不消费告警。六个字段为 `memory_bytes`、`evictable_memory_bytes`、`spill_bytes`、`memory_limit_bytes`、`spill_count` 和 `swap_out_count`，各字段独立采样。文件映射占用量不等于实际磁盘读写量。
+
+首次 spill 时，store 已有的遥测线程仅在 stderr 为 FIFO 或 socket 时非阻塞地尝试输出一次提示；队列或 sink 已满时可能丢失，普通文件和设备不会自动输出。显式调用 `storage_stats()` 仍会在首次 spill 后发出一次独立的 Python RuntimeWarning：
 
 ```python
 import sparse_embedding

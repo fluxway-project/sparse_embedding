@@ -15,8 +15,10 @@ slow path。同一批次的重复 miss 共享一个 arena slot，输出位置复
 `assign`、`accumulate_gradients` 与 optimizer update 的 mutation batch 要求
 `(key, dimension)` 行唯一且 key 已发布。并发 erase/recycle 竞态只会使受影响梯度批次
 失效：debug 构建立即抛异常用于诊断；release 构建使用 relaxed counter 计数，并向有界
-telemetry ring 发布固定大小诊断事件。单一后台 consumer 可以把事件写入 `std::clog`；
-producer 不执行 I/O，ring 满载时丢弃诊断且不阻塞训练路径。
+telemetry ring 发布固定大小诊断事件。单一后台 consumer 将重校验诊断写入 `std::clog`，
+并在首次 spill 且 `stderr` 为 FIFO 或 socket 时非阻塞地尝试发出一次 `SparseEmbeddingSpillWarning`
+（对端关闭时不触发 `SIGPIPE`，普通文件或设备直接跳过且不计入丢弃）；producer 不执行 I/O，
+ring 或目标缓冲区满载时丢弃诊断且不阻塞训练路径。
 
 Lance checkpoint 以规范 `entries` 数据集作为 SSOT，物理 `page_images` 作为可选导入缓存，manifest 固定可见性边界。存储分层为控制面 `snapshot_manifest.lance` 与数据面 `entries.lance`，支持 4 种 Arrow 原生键类型（`int32/uint32/int64/uint64`）及 DuckDB 谓词下推。恢复引擎通过 `PartitionerRegistry` 与 AVX-512 `filter_span` 过滤切片。分片路由通过 `parallel_partitioner.hpp` 对接 Fluxway `FunctionPartition`，8 线程吞吐达 1.03B keys/s。写入与 Compaction 采用有界内存管道流式处理。本地目录使用 POSIX 原子 rename；远端对象存储使用暂存目录与 Pointer 原子发布并级联清理。
 page image 保存 slot 布局、`seq_count`、参数、score、optimizer state/step 和 SHA-256 checksum。
@@ -312,7 +314,7 @@ compaction 扩展：`dim=128`、64 shards、每 source worker 4 pages；使用�
 
 ## 公开验证
 
-验证覆盖 45 个原生测试目标和 486 项 Python 测试。恢复基准使用 16,384、65,536 和 262,144 行的数据集，覆盖空结果、单线程与四线程条目恢复，以及单线程页镜像恢复。每种配置的恢复行数均与预期一致。
+验证覆盖 45 个原生测试目标和 488 项 Python 测试。恢复基准使用 16,384、65,536 和 262,144 行的数据集，覆盖空结果、单线程与四线程条目恢复，以及单线程页镜像恢复。每种配置的恢复行数均与预期一致。
 
 ```bash
 bazel test -c opt --test_output=errors //sparse_embedding/...
