@@ -15,7 +15,6 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -200,6 +199,8 @@ public:
            PageEvictionMode eviction_mode = PageEvictionMode::kDisabled,
            PagePlacementMode placement_mode = PagePlacementMode::kDefault);
   StorageStats stats() const noexcept;
+  StorageSnapshot storage_snapshot() const noexcept;
+  const FirstSpill &first_spill() const noexcept { return first_spill_; }
   std::string spill_directory() const;
   bool consume_spill_warning() noexcept;
   void drain_page_eviction_backlog(std::chrono::nanoseconds timeout);
@@ -218,7 +219,7 @@ private:
                               size_t alignment, PageBacking backing,
                               PageEvaluator evaluator);
   StoragePage allocate_spill(size_t bytes, size_t allocated_size);
-  void emit_spill_warning(size_t requested_bytes) noexcept;
+  bool spill_warning_pending() const noexcept;
   void unregister_page_evaluator_unlocked(size_t page_idx) noexcept;
   bool try_reserve_memory(size_t bytes) noexcept;
   PageBacking
@@ -271,8 +272,8 @@ private:
   std::atomic<size_t> evictable_memory_bytes_{0};
   std::atomic<size_t> spill_bytes_{0};
   std::atomic<uint64_t> spill_count_{0};
-  std::atomic<bool> spill_warning_pending_{false};
-  std::atomic<bool> spill_warning_emitted_{false};
+  std::atomic_flag spill_warning_consumed_{};
+  FirstSpill first_spill_;
   std::atomic<uint64_t> swap_out_count_{0};
   std::atomic<uint64_t> eviction_selection_count_{0};
   std::atomic<uint64_t> eviction_evaluated_pages_{0};
@@ -668,8 +669,6 @@ StoragePage TieredPageStorage::allocate_spill(size_t bytes,
     throw std::runtime_error("failed to map spill page: " +
                              std::string(std::strerror(errno)));
   }
-  spill_bytes_.fetch_add(allocated_size, std::memory_order_relaxed);
-  spill_count_.fetch_add(1, std::memory_order_relaxed);
   auto *addr = static_cast<std::byte *>(mapping);
   const size_t page_idx = page_registry_.allocate_page_index();
   try {
@@ -677,13 +676,13 @@ StoragePage TieredPageStorage::allocate_spill(size_t bytes,
                            PageBacking::kSpillMapping, false});
   } catch (...) {
     munmap(addr, allocated_size);
-    spill_bytes_.fetch_sub(allocated_size, std::memory_order_relaxed);
-    --spill_count_;
     spill_allocator_.release_extent(offset, allocated_size);
     throw;
   }
 
-  emit_spill_warning(allocated_size);
+  spill_bytes_.fetch_add(allocated_size, std::memory_order_relaxed);
+  if (spill_count_.fetch_add(1, std::memory_order_relaxed) == 0) [[unlikely]]
+    first_spill_.signal_.request_stop();
 
   return make_page(addr, bytes, allocated_size, page_idx, false);
 }
@@ -801,14 +800,14 @@ bool TieredPageStorage::commit_claimed_page(const ClaimedSwap &claim) {
   evictable_memory_bytes_.fetch_sub(claim.allocated_size,
                                     std::memory_order_relaxed);
   spill_bytes_.fetch_add(claim.allocated_size, std::memory_order_relaxed);
-  swap_out_count_.fetch_add(1, std::memory_order_relaxed);
+  if (swap_out_count_.fetch_add(1, std::memory_order_relaxed) == 0) [[unlikely]]
+    first_spill_.signal_.request_stop();
   page_registry_.unregister_evictable(claim.page_idx);
   record->backing = PageBacking::kSpillMapping;
   if (record->evaluator_registered) {
     unregister_page_evaluator_unlocked(claim.page_idx);
     record->evaluator_registered = false;
   }
-  emit_spill_warning(claim.allocated_size);
   page_transition_cv_.notify_all();
   return true;
 }
@@ -1036,28 +1035,27 @@ void TieredPageStorage::swap_cycle() {
     swap_scheduler_.wake();
 }
 
-void TieredPageStorage::emit_spill_warning(size_t requested_bytes) noexcept {
-  if (!spill_warning_emitted_.exchange(true, std::memory_order_acq_rel)) {
-    spill_warning_pending_.store(true, std::memory_order_release);
-    const std::string directory = spill_allocator_.directory();
-    std::fprintf(stderr,
-                 "SparseEmbeddingSpillWarning: requested=%zu "
-                 "memory_bytes=%zu memory_limit_bytes=%zu directory=%s\n",
-                 requested_bytes, memory_bytes_.load(std::memory_order_relaxed),
-                 memory_limit_bytes_, directory.c_str());
-  }
+bool TieredPageStorage::spill_warning_pending() const noexcept {
+  return !spill_warning_consumed_.test(std::memory_order_relaxed) &&
+         first_spill_.signal_.stop_requested();
 }
 
-StorageStats TieredPageStorage::stats() const noexcept {
-  const RetirementPressureStats pressure = retirement_pressure_->stats();
+StorageSnapshot TieredPageStorage::storage_snapshot() const noexcept {
+  static_assert(std::atomic<size_t>::is_always_lock_free &&
+                std::atomic<uint64_t>::is_always_lock_free);
   return {memory_bytes_.load(std::memory_order_relaxed),
           evictable_memory_bytes_.load(std::memory_order_relaxed),
           spill_bytes_.load(std::memory_order_relaxed),
           memory_limit_bytes_,
-          spill_allocator_.limit_bytes(),
           spill_count_.load(std::memory_order_relaxed),
-          spill_warning_pending_.load(std::memory_order_acquire),
-          swap_out_count_.load(std::memory_order_relaxed),
+          swap_out_count_.load(std::memory_order_relaxed)};
+}
+
+StorageStats TieredPageStorage::stats() const noexcept {
+  const RetirementPressureStats pressure = retirement_pressure_->stats();
+  return {storage_snapshot(),
+          spill_allocator_.limit_bytes(),
+          spill_warning_pending(),
           eviction_selection_count_.load(std::memory_order_relaxed),
           eviction_evaluated_pages_.load(std::memory_order_relaxed),
           eviction_selection_ns_.load(std::memory_order_relaxed),
@@ -1075,7 +1073,8 @@ std::string TieredPageStorage::spill_directory() const {
 }
 
 bool TieredPageStorage::consume_spill_warning() noexcept {
-  return spill_warning_pending_.exchange(false, std::memory_order_acq_rel);
+  return spill_warning_pending() &&
+         !spill_warning_consumed_.test_and_set(std::memory_order_relaxed);
 }
 
 } // namespace se

@@ -1,7 +1,13 @@
+import fcntl
+import os
+import subprocess
+import sys
 import time
+import warnings
+from pathlib import Path
 
-import numpy as np
-import pytest
+import numpy as np  # pyrefly: ignore[missing-import]
+import pytest  # pyrefly: ignore[missing-import]
 
 import sparse_embedding
 
@@ -26,33 +32,115 @@ def test_embedding_table_basic():
     assert vals_lookup is not None
 
 
-def test_embedding_table_reports_spill(tmp_path, capfd):
-    store = sparse_embedding.EmbeddingStore(
-        embedding_config=sparse_embedding.EmbeddingConfig(
-            dims=[8],
-            thread_budget=1,
-            storage=sparse_embedding.AutoStorage(
-                memory_limit_bytes=0,
-                spill_directory=tmp_path,
-                max_spill_bytes=4 << 20,
+def test_embedding_table_reports_spill(tmp_path):
+    read_fd, write_fd = os.pipe()
+    saved_stderr = os.dup(2)
+    try:
+        os.dup2(write_fd, 2)
+        os.close(write_fd)
+        write_fd = -1
+        store = sparse_embedding.EmbeddingStore(
+            embedding_config=sparse_embedding.EmbeddingConfig(
+                dims=[8],
+                thread_budget=1,
+                storage=sparse_embedding.AutoStorage(
+                    memory_limit_bytes=0,
+                    spill_directory=tmp_path,
+                    max_spill_bytes=4 << 20,
+                ),
             ),
-        ),
-        initializer_config=sparse_embedding.Zeros(),
-    )
+            initializer_config=sparse_embedding.Zeros(),
+        )
 
-    keys = np.array([1, 2, 3], dtype=np.int64)
-    store.lookup_or_insert(keys, dim=8)
-    with pytest.warns(RuntimeWarning, match="SparseEmbeddingSpillWarning"):
-        stats = store.storage_stats()
+        keys = np.array([1, 2, 3], dtype=np.int64)
+        store.lookup_or_insert(keys, dim=8)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sample = store.storage_snapshot()
+        with pytest.warns(RuntimeWarning, match="SparseEmbeddingSpillWarning"):
+            stats = store.storage_stats()
+        assert sample == {
+            key: stats[key]
+            for key in (
+                "memory_bytes",
+                "evictable_memory_bytes",
+                "spill_bytes",
+                "memory_limit_bytes",
+                "spill_count",
+                "swap_out_count",
+            )
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            store.storage_stats()
 
-    assert stats["spill_bytes"] > 0
-    assert stats["memory_bytes"] == 0
-    assert stats["spill_count"] > 0
-    assert stats["eviction_selection_count"] == 0
-    assert stats["eviction_evaluated_pages"] == 0
-    assert stats["eviction_selection_ns"] == 0
-    assert stats["eviction_candidate_invalidated_count"] == 0
-    assert "SparseEmbeddingSpillWarning" in capfd.readouterr().err
+        assert stats["spill_bytes"] > 0
+        assert stats["memory_bytes"] == 0
+        assert stats["spill_count"] > 0
+        assert stats["eviction_selection_count"] == 0
+        assert stats["eviction_evaluated_pages"] == 0
+        assert stats["eviction_selection_ns"] == 0
+        assert stats["eviction_candidate_invalidated_count"] == 0
+        del store
+    finally:
+        if write_fd >= 0:
+            os.close(write_fd)
+        try:
+            os.dup2(saved_stderr, 2)
+        finally:
+            os.close(saved_stderr)
+        try:
+            stderr_output = os.read(read_fd, 1024).decode()
+        finally:
+            os.close(read_fd)
+
+    assert stderr_output.count("SparseEmbeddingSpillWarning") == 1
+
+
+@pytest.mark.parametrize("pipe_mode", ["full", "broken"])
+def test_first_spill_with_stderr_pipe_edge_cases(tmp_path, pipe_mode):
+    script = """
+import signal
+import sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np
+import sparse_embedding as se
+if sys.argv[3] == "broken":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+store = se.EmbeddingStore(se.EmbeddingConfig(
+    dims=[8], thread_budget=1, storage=se.AutoStorage(
+        memory_limit_bytes=0, spill_directory=sys.argv[2], max_spill_bytes=4 << 20)))
+store.lookup_or_insert(np.array([1], dtype=np.int64), dim=8)
+assert store.storage_snapshot()["spill_count"] > 0
+del store
+"""
+    read_fd, write_fd = os.pipe()
+    try:
+        if pipe_mode == "full":
+            capacity = fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)
+            assert os.write(write_fd, bytes(capacity)) == capacity
+        elif pipe_mode == "broken":
+            os.close(read_fd)
+            read_fd = -1
+        else:
+            raise ValueError(f"unexpected pipe_mode: {pipe_mode!r}")
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(Path(sparse_embedding.__file__).resolve().parents[1]),
+                str(tmp_path),
+                pipe_mode,
+            ],
+            stderr=write_fd,
+            check=True,
+            timeout=15,
+        )
+    finally:
+        if read_fd >= 0:
+            os.close(read_fd)
+        os.close(write_fd)
 
 
 def test_embedding_table_reports_eviction_telemetry(tmp_path):

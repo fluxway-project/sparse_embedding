@@ -19,9 +19,12 @@ Mutation batches for `assign`, `accumulate_gradients`, and optimizer updates use
 unique `(key, dimension)` rows and published keys. A concurrent erase/recycle
 race invalidates only the affected gradient batch: debug builds throw for
 diagnosis; release builds increment a relaxed counter and publish a fixed-size
-diagnostic event to the bounded telemetry ring. The single consumer may write
-the event to `std::clog`; the producer never performs I/O, and a full ring drops
-the diagnostic without blocking the training path.
+diagnostic event to the bounded telemetry ring. The single consumer writes
+revalidation diagnostics to `std::clog` and emits one nonblocking best-effort
+`SparseEmbeddingSpillWarning` on first spill when `stderr` is a FIFO or socket
+(without triggering `SIGPIPE` on broken peers, and skipping regular files or
+devices without counting them as dropped). The producer never performs I/O, and
+a full ring or full sink drops the diagnostic without blocking the training path.
 
 Lance checkpoints maintain canonical `entries` as the SSOT, optional `page_images` as import cache, and versioned manifests as visibility boundaries. Persistence splits into `snapshot_manifest.lance` (control ledger) and `entries.lance` (worker data slices), supporting 4 native Arrow integer key types (`int32`, `uint32`, `int64`, `uint64`) with DuckDB pushdown. Offline restore applies `PartitionerRegistry` and AVX-512 `filter_span`. Online routing via `parallel_partitioner.hpp` reaches 1.03B keys/s across 8 threads. Writing and compaction stream through bounded channels. Local publication uses POSIX atomic `rename(2)`; remote object storage uses immutable staging and pointer publication with cascading cleanup.
 Page images store slot layout, `seq_count`, parameters, score, optimizer state/step, and
@@ -342,7 +345,7 @@ handling must not replace signal detection.
 
 ## Public validation
 
-Validation covers 45 native test targets and 486 Python tests. The restore benchmark exercises empty results, entry restore with one or four threads, and single-thread page-image restore on datasets of 16,384, 65,536 and 262,144 rows. Each configuration returned the expected row count.
+Validation covers 45 native test targets and 488 Python tests. The restore benchmark exercises empty results, entry restore with one or four threads, and single-thread page-image restore on datasets of 16,384, 65,536 and 262,144 rows. Each configuration returned the expected row count.
 
 ```bash
 bazel test -c opt --test_output=errors //sparse_embedding/...

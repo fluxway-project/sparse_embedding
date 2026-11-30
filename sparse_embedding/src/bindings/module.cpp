@@ -626,6 +626,7 @@ NB_MODULE(_core, m) {
       .def("table_dims", &EmbeddingStoreWrapper::table_dims)
       .def("internal_shard_count", &EmbeddingStoreWrapper::internal_shard_count)
       .def("storage_stats", &EmbeddingStoreWrapper::storage_stats)
+      .def("storage_snapshot", &EmbeddingStoreWrapper::storage_snapshot)
       .def("reserve", &EmbeddingStoreWrapper::reserve, nb::arg("keys_count"),
            nb::arg("dim"))
       .def("reserve_per_shard", &EmbeddingStoreWrapper::reserve_per_shard,

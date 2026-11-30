@@ -1,6 +1,7 @@
 #include "sparse_embedding/src/storage/page_storage.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -216,6 +218,21 @@ int main() {
 
   std::uintptr_t first_address = 0;
   {
+    const auto initial_snapshot = storage->storage_snapshot();
+    require(initial_snapshot.spill_count == 0 &&
+                initial_snapshot.spill_bytes == 0 &&
+                initial_snapshot.swap_out_count == 0,
+            "unexpected initial snapshot before spill");
+    require(!storage->first_spill().token().stop_requested(),
+            "first spill token triggered before spill");
+    require(!storage->consume_spill_warning(),
+            "spill warning consumed before spill");
+
+    std::atomic<size_t> spill_callbacks{0};
+    std::stop_callback callback(storage->first_spill().token(), [&] {
+      spill_callbacks.fetch_add(1, std::memory_order_relaxed);
+    });
+
     auto page = storage->allocate(4096, 64);
     first_address = reinterpret_cast<std::uintptr_t>(page.data());
     require(first_address % 64 == 0, "page is not cache-line aligned");
@@ -224,7 +241,34 @@ int main() {
     require(page.data()[0] == std::byte{0x2a}, "page start is not writable");
     require(page.data()[4095] == std::byte{0x7f}, "page end is not writable");
 
+    require(spill_callbacks.load(std::memory_order_relaxed) == 1,
+            "first spill callback did not fire once");
+    require(storage->first_spill().token().stop_requested(),
+            "first spill token did not record stop");
+    require(storage->first_spill().try_claim_diagnostic(),
+            "first spill diagnostic claim failed");
+    require(!storage->first_spill().try_claim_diagnostic(),
+            "first spill diagnostic claim succeeded twice");
+
+    const auto snapshot = storage->storage_snapshot();
     auto stats = storage->stats();
+    require(snapshot.memory_bytes == stats.memory_bytes &&
+                snapshot.evictable_memory_bytes ==
+                    stats.evictable_memory_bytes &&
+                snapshot.spill_bytes == stats.spill_bytes &&
+                snapshot.memory_limit_bytes == stats.memory_limit_bytes &&
+                snapshot.spill_count == stats.spill_count &&
+                snapshot.swap_out_count == stats.swap_out_count,
+            "storage_snapshot did not match stats");
+    require(stats.spill_warning_pending,
+            "storage_snapshot consumed spill warning");
+    require(storage->consume_spill_warning(),
+            "first spill warning was not consumable");
+    require(!storage->consume_spill_warning(),
+            "spill warning was consumable twice");
+    require(!storage->stats().spill_warning_pending,
+            "spill warning remained pending after consumption");
+
     require(stats.memory_bytes == 0, "forced spill allocated heap memory");
     require(stats.spill_bytes == 4096, "spill bytes were not accounted");
     require(stats.spill_count == 1, "spill event was not accounted");
@@ -295,7 +339,16 @@ int main() {
        ++attempt) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
+  const auto watermark_snapshot = watermark_storage->storage_snapshot();
   auto watermark_stats = watermark_storage->stats();
+  require(watermark_snapshot.swap_out_count == 1 &&
+              watermark_snapshot.memory_bytes == 0 &&
+              watermark_snapshot.spill_bytes == watermark_stats.spill_bytes,
+          "watermark storage_snapshot mismatch after swap-out");
+  require(watermark_storage->first_spill().token().stop_requested(),
+          "background swap-out did not trigger first spill token");
+  require(watermark_stats.spill_warning_pending,
+          "storage_snapshot consumed background swap-out spill warning");
   require(watermark_stats.swap_out_count == 1,
           "default watermarks did not trigger background swap-out");
   require(watermark_stats.memory_bytes == 0,

@@ -257,11 +257,12 @@ embedding table can use FP32 gradient accumulation and FP32 Adam state.
 
 ## 10. Telemetry Reference and Diagnostics
 
-Call `store.storage_stats()` to inspect cumulative runtime counters and memory usage:
+Use `store.storage_snapshot()` for periodic sampling. It returns `memory_bytes`, `evictable_memory_bytes`, `spill_bytes`, `memory_limit_bytes`, `spill_count`, and `swap_out_count` from independent lock-free reads without consuming warnings. File-backed mapping bytes are not physical disk I/O. On first spill, the store's `TelemetryRing` consumer performs one nonblocking best-effort `SparseEmbeddingSpillWarning` write when `stderr` is a FIFO or socket (without raising `SIGPIPE` on a broken pipe/socket), and skips regular files and devices without counting them as dropped. Use `store.storage_stats()` for the detailed diagnostics below and for the separate one-time Python `RuntimeWarning` after spill.
 
 | Metric Name | Type | Description and Operational Guidance |
 |---|---|---|
 | `memory_bytes` | bytes | Resident physical memory currently accounted to storage |
+| `evictable_memory_bytes` | bytes | Resident physical memory marked evictable (candidates for background swap-out) |
 | `spill_bytes` | bytes | Active file-backed disk memory in bytes |
 | `memory_limit_bytes` | bytes | Configured resident memory limit |
 | `spill_limit_bytes` | bytes | Configured disk spill limit |
