@@ -1,0 +1,21 @@
+name: PR Wheel Build and Test
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-wheels-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_wheels:
+    name: Wheel
+    uses: ./.github/workflows/_build_wheels.yml
+    permissions:
+      contents: read
+    with:
+      cache-save: false
