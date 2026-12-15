@@ -27,8 +27,9 @@ inline size_t thread_shard_start_offset(size_t shard_count) noexcept {
 // offset and performs up to two non-blocking try_lock passes before falling
 // back to blocking locks on remaining contended shards.
 // Uses an uninitialized inline stack buffer up to kInlineDeferredCapacity
-// (zero heap allocations for <= 256 shards). Measured on Linux ARM64 (GCC 13.3):
-// cuts multi-thread write p99 latency by ~49-52% under mixed_rw / assign_new.
+// (zero heap allocations for <= 256 shards). Measured on Linux ARM64
+// (GCC 13.3): cuts multi-thread write p99 latency by ~49-52% under mixed_rw /
+// assign_new.
 template <typename HasWork, typename MutexFor, typename VisitLocked>
 void for_each_shard_try_first(size_t shard_count, HasWork &&has_work,
                               MutexFor &&mutex_for,
@@ -83,8 +84,8 @@ void for_each_shard_try_first(size_t shard_count, HasWork &&has_work,
   };
 
   if (deferred_inline_count != 0)
-    drain_deferred(std::span<size_t>(deferred_inline.data(),
-                                     deferred_inline_count));
+    drain_deferred(
+        std::span<size_t>(deferred_inline.data(), deferred_inline_count));
   if (!deferred_overflow.empty())
     drain_deferred(deferred_overflow);
 }

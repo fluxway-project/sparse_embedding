@@ -1,7 +1,7 @@
 #include "sparse_embedding/src/storage/page_storage.hpp"
 
-#include <fcntl.h>
 #include "sparse_embedding/src/memory/seqlock.hpp"
+#include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>

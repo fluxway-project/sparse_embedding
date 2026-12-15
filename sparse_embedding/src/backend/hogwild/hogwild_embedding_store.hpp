@@ -3105,9 +3105,9 @@ public:
       size_t position;
     };
 
-    // Reusable thread-local scratch for find_or_insert_batch: achieves 0 steady-state
-    // heap allocations per batch while trimming oversized (>65,536-entry) buffers
-    // on scope exit via RAII guard.
+    // Reusable thread-local scratch for find_or_insert_batch: achieves 0
+    // steady-state heap allocations per batch while trimming oversized
+    // (>65,536-entry) buffers on scope exit via RAII guard.
     struct InsertBatchScratch {
       struct ExistingEntry {
         BatchEntry entry;
@@ -3157,7 +3157,8 @@ public:
       static constexpr size_t kMaxRetainedScratchEntries = 65536;
 
       template <typename Vec>
-      static void trim_oversized_vector(Vec &vec, size_t max_capacity) noexcept {
+      static void trim_oversized_vector(Vec &vec,
+                                        size_t max_capacity) noexcept {
         vec.clear();
         if (vec.capacity() > max_capacity)
           Vec().swap(vec);
@@ -3168,7 +3169,8 @@ public:
         trim_oversized_vector(allocation_order, kMaxRetainedScratchEntries);
         trim_oversized_vector(new_entries, kMaxRetainedScratchEntries);
         if (winner_by_key.bucket_count() > kMaxRetainedScratchEntries) {
-          ankerl::unordered_dense::map<uint64_t, uint32_t>().swap(winner_by_key);
+          ankerl::unordered_dense::map<uint64_t, uint32_t>().swap(
+              winner_by_key);
         } else {
           winner_by_key.clear();
         }
@@ -3228,9 +3230,9 @@ public:
           if (should_trim)
             target.trim_oversized(active_shards);
         }
-      } scratch_trim_guard{
-          scratch, shard_count,
-          entries.size() > InsertBatchScratch::kMaxRetainedScratchEntries};
+      } scratch_trim_guard{scratch, shard_count,
+                           entries.size() >
+                               InsertBatchScratch::kMaxRetainedScratchEntries};
       if (coalesce_duplicates)
         scratch.resolved_slots.assign(entries.size(), 0);
       auto pressure_call = retirement_pressure->writer_call();
@@ -3320,10 +3322,9 @@ public:
                  &batch.inserted[batch.winner_candidates[winner_order]],
                  winner_order});
         }
-        std::ranges::sort(scratch.allocation_order, {},
-                          [](const auto &item) {
-                            return item.entry->entry.position;
-                          });
+        std::ranges::sort(scratch.allocation_order, {}, [](const auto &item) {
+          return item.entry->entry.position;
+        });
         for (const auto &item : scratch.allocation_order) {
           auto &batch = scratch.by_shard[item.shard_id];
           auto &key_shard = *key_shards[item.shard_id];
@@ -3400,8 +3401,8 @@ public:
                 }
               }
               for (const auto &alias : batch.aliases)
-                scratch.resolved_slots
-                    [batch.inserted[alias.candidate_index].local_index] =
+                scratch.resolved_slots[batch.inserted[alias.candidate_index]
+                                           .local_index] =
                     batch.winner_slots[alias.winner_order];
             });
       } catch (...) {
@@ -5044,9 +5045,8 @@ public:
     }
   }
 
-  void erase_slot_shards(
-      SlotStore &slot,
-      std::span<const std::vector<uint64_t>> keys_by_shard) {
+  void erase_slot_shards(SlotStore &slot,
+                         std::span<const std::vector<uint64_t>> keys_by_shard) {
     hogwild_internal::for_each_shard_try_first(
         keys_by_shard.size(),
         [&](size_t shard_id) { return !keys_by_shard[shard_id].empty(); },
@@ -5125,11 +5125,10 @@ public:
           }
           const uint64_t key = static_cast<uint64_t>(keys[i]);
           const size_t hash = SplitMixHash<uint64_t>{}(key);
-          if (slot.with_read_view_entry_hashed(
-                  key, hash, [&](uint32_t index) {
-                    simd::simd_copy(slot.arena.data_trusted(index),
-                                    out_flat_values.data() + i * dim, dim);
-                  }))
+          if (slot.with_read_view_entry_hashed(key, hash, [&](uint32_t index) {
+                simd::simd_copy(slot.arena.data_trusted(index),
+                                out_flat_values.data() + i * dim, dim);
+              }))
             continue;
           missing_entries.push_back({key, hash, i});
         }
@@ -5175,15 +5174,14 @@ public:
         SlotStore *slot = snapshot->dim_to_slot[dim];
         const uint64_t key = static_cast<uint64_t>(keys[i]);
         const size_t hash = SplitMixHash<uint64_t>{}(key);
-        if (slot->with_read_view_entry_hashed(
-                key, hash, [&](uint32_t index) {
-                  simd::simd_copy(
-                      slot->arena.data_trusted(index),
-                      out_flat_values.data() + lookup_insert_offsets[i], dim);
-                }))
+        if (slot->with_read_view_entry_hashed(key, hash, [&](uint32_t index) {
+              simd::simd_copy(slot->arena.data_trusted(index),
+                              out_flat_values.data() + lookup_insert_offsets[i],
+                              dim);
+            }))
           continue;
-        auto batch = std::ranges::find(missing_batches, slot,
-                                       &DimensionBatch::slot);
+        auto batch =
+            std::ranges::find(missing_batches, slot, &DimensionBatch::slot);
         if (batch == missing_batches.end()) {
           missing_batches.push_back({slot, {}});
           batch = std::prev(missing_batches.end());
@@ -5202,11 +5200,10 @@ public:
                 hogwild_internal::CheckpointRecordRef) {
               const size_t dim =
                   static_cast<size_t>(row_lengths[entry.position]);
-              simd::simd_copy(
-                  slot.arena.data(index),
-                  out_flat_values.data() +
-                      lookup_insert_offsets[entry.position],
-                  dim);
+              simd::simd_copy(slot.arena.data(index),
+                              out_flat_values.data() +
+                                  lookup_insert_offsets[entry.position],
+                              dim);
             },
             true);
       }
