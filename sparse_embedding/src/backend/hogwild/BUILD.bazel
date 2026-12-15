@@ -38,6 +38,13 @@ cc_test(
     deps = [":hogwild_support_headers"],
 )
 
+cc_test(
+    name = "shard_lock_order_test",
+    srcs = ["shard_lock_order_test.cpp"],
+    linkopts = ["-pthread"],
+    deps = [":hogwild_support_headers"],
+)
+
 cc_library(
     name = "hogwild_compaction_headers",
     hdrs = ["compaction/page_compaction_profile.hpp"],
@@ -134,6 +141,7 @@ cc_library(
         "core/cohort_page_allocator.hpp",
         "core/flat_key_directory.hpp",
         "core/segmented_locator_table.hpp",
+        "core/shard_lock_order.hpp",
         "operation_dispatch_policy.hpp",
         "partition/shard_owner_scheduler.hpp",
     ],

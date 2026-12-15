@@ -18,6 +18,7 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//sparse_embedding/src/memory",
         "@numactl//:libnuma",
         "@proxy",
     ],

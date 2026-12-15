@@ -60,7 +60,7 @@ Sparse Embedding 存储引擎自顶向下分为五层：
 查询的核心解析路径为：`Key Hash -> Shard ID -> slot_id -> SegmentedLocatorTable -> arena_index`。
 
 - **只读查询 (Lookup)**：在 Epoch 保护下读取分片键目录和 32 位槽位 ID，再通过 locator 定位物理行。使用线程本地缓存的读路径在验证命中后可跳过目录探测。
-- **在线插入 (Insert)**：`lookup_or_insert` 在分片写互斥锁内复查 Key。写线程准备好新行、locator 和 journal 序号后，逐 key 原位发布槽位 ID。同批次 Key 允许先后可见。Checkpoint 捕获会等待活跃写操作结束。
+- **在线插入 (Insert)**：`lookup_or_insert` 对已存在 Key 走 Epoch 保护的软件预取无锁快路径；缺失 Key 在分片锁外完成 Arena 分配与载荷初始化，随后通过避免锁护航的 `try_lock` 优先分片调度在分片写互斥锁内复查并逐 key 原位发布槽位 ID。同批次 Key 允许先后可见。Checkpoint 捕获会等待活跃写操作结束。
 - **目录替换 (Directory Replacement)**：扩容改变桶布局、删除或槽位轮转时原子发布新目录，已退役目录通过 Epoch 安全回收。
 
 ### 3.2 定位槽与纯乐观 SeqLock
