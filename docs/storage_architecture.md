@@ -60,7 +60,7 @@ The Sparse Embedding engine is structured into five distinct layers:
 The core query resolution path follows: `Key Hash -> Shard ID -> slot_id -> SegmentedLocatorTable -> arena_index`.
 
 - **Lookup reads** resolve the row through the shard directory and locator under epoch protection. Read paths with a validated thread-local cache hit can skip the directory probe.
-- **Online insertion** rechecks keys under the shard writer mutex. Once rows, locators, and journal sequences are prepared, the writer thread publishes each slot ID in place. Keys within the same batch may become visible progressively. Checkpoint capture waits for active invocations to complete.
+- **Online insertion** resolves existing keys through a lock-free, epoch-protected fast path with software prefetching. Missing keys allocate and initialize arena payloads outside shard locks, then recheck and publish slot IDs in place under contention-avoiding per-shard `try_lock`-first scheduling. Keys within the same batch may become visible progressively. Checkpoint capture waits for active invocations to complete.
 - **Directory replacement** occurs when table resizing changes bucket geometry, a key is erased, or a locator slot rotates. Retired directories are safely reclaimed via epoch protection.
 
 ### 3.2 Locator Slots and Optimistic SeqLocks

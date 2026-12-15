@@ -4,13 +4,15 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <format>
-#include <immintrin.h>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <stdexcept>
+
+#include "sparse_embedding/src/memory/seqlock.hpp"
 
 namespace se {
 
@@ -234,7 +236,7 @@ private:
       }
     }
     if (should_yield)
-      _mm_pause();
+      se::memory::cpu_relax();
     return should_yield;
   }
 

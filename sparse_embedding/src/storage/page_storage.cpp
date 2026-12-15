@@ -1,7 +1,7 @@
 #include "sparse_embedding/src/storage/page_storage.hpp"
 
 #include <fcntl.h>
-#include <immintrin.h>
+#include "sparse_embedding/src/memory/seqlock.hpp"
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -921,7 +921,7 @@ TieredPageStorage::drain_eviction_backlog_until(
             claim_swap_out_page(*record, proxy_generation);
         lock.unlock();
         while (!try_begin_swap())
-          _mm_pause();
+          se::memory::cpu_relax();
         std::shared_ptr<std::vector<std::byte>> snapshot;
         bool exclusive_held = true;
         try {
@@ -930,7 +930,7 @@ TieredPageStorage::drain_eviction_backlog_until(
           exclusive_held = false;
           write_claimed_page(claim, snapshot);
           while (!try_begin_swap())
-            _mm_pause();
+            se::memory::cpu_relax();
           exclusive_held = true;
           lock.lock();
           if (!commit_claimed_page(claim)) {
@@ -985,7 +985,7 @@ void TieredPageStorage::begin_read() const noexcept {
   uint64_t observed = page_access_state_.load(std::memory_order_acquire);
   while (true) {
     if ((observed & kSwapExclusiveBit) != 0) {
-      _mm_pause();
+      se::memory::cpu_relax();
       observed = page_access_state_.load(std::memory_order_acquire);
       continue;
     }

@@ -233,6 +233,34 @@ Evaluated on `benchmarks/python/benchmark_embedding_table.py` with dimension 128
 | **End-to-End Step** | 65,536 | 1.53 MOPS | 1.77 MOPS | **1.98 MOPS** | Full training pipeline |
 | **End-to-End Step** | 131,072 | 1.53 MOPS | 1.84 MOPS | **2.02 MOPS** | Full training pipeline |
 
+### Write Contention & `lookup_or_insert` Optimization (ARM64 Measured + x86-64 Projected)
+
+The following optimizations were introduced to eliminate per-batch heap allocations and shard-lock convoys on the write and mixed lookup/insert paths:
+
+- **Lock-free `lookup_or_insert` fast path**: Existing keys are served under epoch protection with software prefetching (`operation_dispatch_topology_.forward_prefetch_distance`) without acquiring shard mutexes.
+- **Lock-free miss allocation + `for_each_shard_try_first`**: Missing keys allocate slots and initialize payloads outside shard locks, then publish under shard mutexes using per-thread Fibonacci-rotated starting offsets and two-pass `try_lock` scheduling (`sparse_embedding/src/backend/hogwild/core/shard_lock_order.hpp`).
+- **Bounded `thread_local` scratch**: Steady-state batches perform zero heap allocations, while one-off oversized batches (`> 65,536` entries) trim back on scope exit via RAII guards.
+
+#### Measured on Linux ARM64 (Docker, Ubuntu 24.04, GCC 13.3.0)
+
+| Workload | Baseline | Optimized | Delta |
+|---|---:|---:|---|
+| Per-batch heap allocations (hit 32 iters / new batch) | 608 / 22 | **0 / 0** | Zero steady-state allocs |
+| `mature_lookup_or_insert` Hit100% (12T, dim=32) | 111.47 Mops/s (p99 522.9 μs) | **269.61 Mops/s** (p99 **91.6 μs**) | **2.42×** throughput, **-82.5%** p99 |
+| `mature_lookup_or_insert` Hit99%/Miss1% (12T, dim=32) | 79.78 Mops/s (p50 90.8 μs) | **139.34 Mops/s** (p50 **25.3 μs**) | **1.75×** throughput, **-72.1%** p50 |
+| `mixed_rw` 12T write p99 (dim=32) | 4,302.8 μs | **2,200.0 μs** | **-48.9%** write p99 |
+| `mixed_rw` 24T write p99 (dim=32) | 5,689.5 μs | **2,764.0 μs** | **-51.4%** write p99 |
+| `assign_new` 12T p99 (dim=32) | 6,546.8 μs | **3,132.7 μs** | **-52.1%** write p99 |
+| `mixed_lookup_insert_concurrency_benchmark` (16T lookup) | 181.2 Mops/s | **217.9 Mops/s** | **+20.3%** lookup throughput |
+
+#### Projected on x86-64 Reference Platform (Dual-Socket Xeon Silver 4116, Estimated)
+
+> Note: Direct x86-64 re-measurement is pending hardware availability; the ranges below are projected from the ARM64 ablation ratios and dual-socket NUMA mutex/allocator contention characteristics.
+
+- **Mature `lookup_or_insert` (high hit rate)**: Projected **~2.0×–2.5×** throughput gain and **~70%–85%** p99 latency reduction (eliminates shard mutex and allocator contention on hit batches).
+- **Concurrent write / mixed R/W p99 latency (`assign`, `lookup_or_insert` misses)**: Projected **~40%–55%** p99 latency reduction from convoy-breaking `try_lock` scheduling and out-of-lock arena allocation/initialization.
+- **Pure new insert throughput**: Projected **~1.10×–1.25×** gain (bounded by directory growth and page allocation).
+
 ### Optimizer Memory Layout & Cacheline Locality
 
 Adam optimizer state consists of first-moment momentum ($m$), second-moment velocity ($v$), and step counter ($t$), organized with segregated vector and scalar alignments:

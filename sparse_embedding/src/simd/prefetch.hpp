@@ -27,12 +27,16 @@ namespace se::simd {
 inline void prefetch_l1(const void *addr) {
 #if defined(__x86_64__)
   _mm_prefetch(reinterpret_cast<const char *>(addr), _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(addr, 0, 3);
 #endif
 }
 
 inline void prefetch_l2(const void *addr) {
 #if defined(__x86_64__)
   _mm_prefetch(reinterpret_cast<const char *>(addr), _MM_HINT_T1);
+#elif defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(addr, 0, 2);
 #endif
 }
 
